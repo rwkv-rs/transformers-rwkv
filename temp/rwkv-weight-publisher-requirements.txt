@@ -1,7 +1,7 @@
 # Runtime dependencies for rwkv-weight-publisher.service on rwkv-szx-4090x4-ip129.
 # Install the repository itself separately with: uv pip install --python .venv/bin/python -e .
-flashrwkv2==0.2.0a12
-huggingface-hub==1.30.0
+FlashRWKV2 @ git+https://github.com/rwkv-rs/FlashRWKV2.git@7da54881667fde0c2dee76626a1f28867f5fb3f7
+huggingface-hub==1.33.0
 ninja==1.13.0
 safetensors==0.8.0
 tokenizers @ git+https://github.com/rwkv-rs/tokenizers-rwkv.git@c5d8dde5ff49c70e4656199d5033a84e03c21b2b#subdirectory=bindings/python

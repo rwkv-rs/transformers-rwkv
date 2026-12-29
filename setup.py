@@ -161,6 +161,9 @@ _deps = [
 # some of the values are versioned whereas others aren't.
 deps = {b: a for a, b in (re.findall(r"^(([^!=<>~ ]+)(?:[!=<>~ ].*)?$)", x)[0] for x in _deps)}
 
+FLASHRWKV2_REQUIREMENT = (
+    "FlashRWKV2 @ git+https://github.com/rwkv-rs/FlashRWKV2.git@7da54881667fde0c2dee76626a1f28867f5fb3f7"
+)
 TOKENIZERS_RWKV_REQUIREMENT = (
     "tokenizers @ git+https://github.com/rwkv-rs/tokenizers-rwkv.git@"
     "c5d8dde5ff49c70e4656199d5033a84e03c21b2b#subdirectory=bindings/python"
@@ -174,7 +177,7 @@ def deps_list(*pkgs):
 extras = {}
 
 extras["torch"] = deps_list("torch", "accelerate")
-extras["rwkv"] = deps_list("FlashRWKV2")
+extras["rwkv"] = [FLASHRWKV2_REQUIREMENT]
 extras["vision"] = deps_list("torchvision", "Pillow")
 extras["audio"] = deps_list("torchaudio", "soundfile", "soxr")
 extras["video"] = deps_list("av")
