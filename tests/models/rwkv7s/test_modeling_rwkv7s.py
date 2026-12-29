@@ -699,6 +699,7 @@ class Rwkv7sBF16ProviderTest(unittest.TestCase):
 
     def test_packing_matches_independent_sequences(self):
         from transformers import DataCollatorWithFlattening
+        from transformers.integrations.flash_rwkv2 import load_flash_rwkv2
 
         torch.manual_seed(120)
         model = randomize_weights_(Rwkv7sForCausalLM(tiny_config()).cuda().bfloat16())
@@ -726,8 +727,13 @@ class Rwkv7sBF16ProviderTest(unittest.TestCase):
                 mock.patch.object(model.model, "_supports_fused_projections", return_value=fused),
             ):
                 model.train()
-                packed = model(**batch, use_cache=True)
+                packed = model(**batch, use_cache=True, output_hidden_states=True)
                 self.assertIsNone(packed.cache)
+                with torch.no_grad():
+                    expected = load_flash_rwkv2().infer_head_linear_all_forward_varlen(
+                        packed.hidden_states[-1].flatten(0, 1), model.lm_head.weight
+                    )
+                torch.testing.assert_close(packed.logits.flatten(0, 1), expected, atol=0, rtol=0)
                 separate = [model(ids, labels=ids if ids.shape[1] > 1 else None, use_cache=False) for ids in sequences]
                 reference_logits = torch.cat([item.logits for item in separate], dim=1)
                 torch.testing.assert_close(packed.logits, reference_logits, atol=0, rtol=0)
@@ -951,7 +957,8 @@ class Rwkv7sNoRATrainingTest(unittest.TestCase):
         fused = model(ids, labels=ids, use_cache=False)
         with mock.patch.object(base.model, "_supports_fused_projections", return_value=False):
             unfused = model(ids, labels=ids, use_cache=False)
-        torch.testing.assert_close(unfused.logits.float(), fused.logits.float(), atol=0.02, rtol=0.03)
+        self.assertEqual(unfused.logits.dtype, torch.float32)
+        torch.testing.assert_close(unfused.logits, fused.logits, atol=0.02, rtol=0.03)
         for actual, expected in zip(
             torch.autograd.grad(unfused.loss, params), torch.autograd.grad(fused.loss, params), strict=True
         ):
