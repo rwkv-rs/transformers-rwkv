@@ -945,13 +945,12 @@ class Rwkv7sModel(Rwkv7sPreTrainedModel):
                 aux_hidden_states[layer_idx] = (hidden_states + residual).view(batch_size, sequence_length, -1)
 
             if layer_idx == loop_start - 1:
-                prelude_hidden, prelude_residual = hidden_states, residual
+                prelude_hidden = hidden_states + residual
             elif layer_idx == loop_mid - 1:
-                delta = (hidden_states.float() + residual.float()) - (
-                    prelude_hidden.float() + prelude_residual.float()
-                )
-                hidden_states = prelude_hidden + (delta * self.loop_gate.float()).to(prelude_hidden.dtype)
-                residual = prelude_residual
+                delta = (hidden_states + residual).float() - prelude_hidden.float()
+                # The next fused layer norm adds the BF16 gate update to the rounded prelude.
+                hidden_states = (delta * self.loop_gate.float()).to(prelude_hidden.dtype)
+                residual = prelude_hidden
 
         if isinstance(cache, Rwkv7sCache):
             cache.advance(sequence_length, batch_size, hidden_states.device)

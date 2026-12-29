@@ -413,12 +413,20 @@ class Rwkv7sCrossLoopTest(unittest.TestCase):
         self.assertTrue(torch.any(core_1.grad != 0))
 
     @torch.no_grad()
-    def test_nonzero_gate_matches_eager(self):
+    def test_nonzero_gate_matches_eager_and_training(self):
         model = self.model.eval()
         zero_gate = model(self.ids, use_cache=False).logits
         model.model.loop_gate.copy_(torch.linspace(-0.25, 0.75, model.config.hidden_size, device="cuda"))
-        full = model(self.ids, use_cache=False).logits
+        with torch.enable_grad():
+            training = model.train()(self.ids, use_cache=False, output_hidden_states=True)
+        expected = load_flash_rwkv2().infer_head_linear_all_forward_varlen(
+            training.hidden_states[-1].flatten(0, 1), model.lm_head.weight
+        )
+        torch.testing.assert_close(training.logits.flatten(0, 1), expected, atol=0, rtol=0)
+
+        full = model.eval()(self.ids, use_cache=False).logits
         self.assertFalse(torch.equal(full, zero_gate))
+        torch.testing.assert_close(full, training.logits, atol=0, rtol=0)
 
         cache = Rwkv7sCache(model.config)
         chunks = [model(chunk, cache=cache).logits for chunk in self.ids.split((3, 3, 1), dim=1)]
