@@ -788,6 +788,8 @@ class Rwkv7sPreTrainedModel(PreTrainedModel):
     _no_split_modules = ["Rwkv7sDecoderLayer"]
     _is_stateful = True
     _can_compile_fullgraph = False
+    # FlashRWKV2 reads the dense ROSA weight directly, and AutoDeco casts inputs to its projection weights' dtype.
+    _keep_in_fp32_modules = ["mlp.rosa_proj", "autodeco"]
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "mlp.gate.weight", "loop_gate"]
 
     def _init_weights(self, module):
