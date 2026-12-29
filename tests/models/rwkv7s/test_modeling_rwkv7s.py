@@ -997,6 +997,7 @@ class Rwkv7sNoRATrainingTest(unittest.TestCase):
 
         from transformers import BitsAndBytesConfig
 
+        torch.manual_seed(136)
         with tempfile.TemporaryDirectory() as directory:
             base = randomize_weights_(Rwkv7sForCausalLM(tiny_config()).bfloat16())
             base.save_pretrained(directory)
@@ -1011,12 +1012,18 @@ class Rwkv7sNoRATrainingTest(unittest.TestCase):
                 quantized, LoraConfig(task_type=TaskType.CAUSAL_LM, r=8, target_modules=["r_proj", "up_proj"])
             ).train()
             self.assertFalse(quantized.model._supports_fused_projections())
-            ids = torch.randint(1, base.config.vocab_size, (2, 7), device="cuda")
-            loss = model(ids, labels=ids, use_cache=False).loss
-            self.assertTrue(torch.isfinite(loss))
-            loss.backward()
+            ids = torch.tensor([[1, 2, 3, 1, 2, 4, 1, 2]], device="cuda")
+            outputs = model(ids, labels=ids, use_cache=False)
+            with torch.no_grad():
+                without_rosa = model(ids, rosa_ids=torch.full_like(ids, -1), use_cache=False).logits
+            torch.testing.assert_close(outputs.logits[:, :3], without_rosa[:, :3], atol=0, rtol=0)
+            self.assertFalse(torch.equal(outputs.logits[:, 3:], without_rosa[:, 3:]))
+            self.assertTrue(torch.isfinite(outputs.loss))
+            outputs.loss.backward()
             for name, parameter in model.named_parameters():
                 self.assertEqual(parameter.grad is not None, "lora_" in name, name)
+                if parameter.grad is not None:
+                    self.assertTrue(torch.isfinite(parameter.grad).all(), name)
             torch.optim.AdamW(p for p in model.parameters() if p.requires_grad).step()
 
 
