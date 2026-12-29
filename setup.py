@@ -162,7 +162,7 @@ _deps = [
 deps = {b: a for a, b in (re.findall(r"^(([^!=<>~ ]+)(?:[!=<>~ ].*)?$)", x)[0] for x in _deps)}
 
 FLASHRWKV2_REQUIREMENT = (
-    "FlashRWKV2 @ git+https://github.com/rwkv-rs/FlashRWKV2.git@7da54881667fde0c2dee76626a1f28867f5fb3f7"
+    "FlashRWKV2 @ git+https://github.com/rwkv-rs/FlashRWKV2.git@52ec0dd5ab3a279a2dae0de1ea35efa374001395"
 )
 TOKENIZERS_RWKV_REQUIREMENT = (
     "tokenizers @ git+https://github.com/rwkv-rs/tokenizers-rwkv.git@"
