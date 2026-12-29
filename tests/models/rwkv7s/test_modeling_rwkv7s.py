@@ -1149,8 +1149,6 @@ class Rwkv7sAutoDecoTest(unittest.TestCase):
 
     @torch.no_grad()
     def test_autodeco_cuda_graph_generation_matches_eager(self):
-        from transformers.integrations.flash_rwkv2 import load_flash_rwkv2
-
         torch.manual_seed(134)
         model = randomize_weights_(
             Rwkv7sForCausalLM(tiny_config(num_hidden_layers=3)).to(device="cuda", dtype=torch.bfloat16).eval(),
@@ -1200,15 +1198,11 @@ class Rwkv7sAutoDecoTest(unittest.TestCase):
         self.assertEqual(disabled.shape, (2, 10))
 
     def test_router_matches_inference_and_backpropagates(self):
-        if not hasattr(load_flash_rwkv2(), "pretrain_cmix_router_bf16"):
-            self.skipTest("requires FlashRWKV2 with pretrain_cmix_router_bf16")
-
         torch.manual_seed(136)
         config = tiny_config(num_experts=8, num_experts_per_tok=4, routed_scaling_factor=1.7)
-        model = Rwkv7sForCausalLM(config).cuda().bfloat16().eval()
+        model = randomize_weights_(Rwkv7sForCausalLM._from_config(config, dtype=torch.bfloat16).cuda().eval())
         mlp = model.model.layers[0].mlp
-        router = mlp.gate.float()
-        randomize_weights_(model)
+        router = mlp.gate
         router.e_score_correction_bias.normal_(std=0.05)
         inputs = []
         with torch.no_grad(), mlp.experts.register_forward_pre_hook(lambda _, args: inputs.append(args)):

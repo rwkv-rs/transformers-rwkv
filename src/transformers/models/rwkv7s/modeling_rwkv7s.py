@@ -484,7 +484,6 @@ class Rwkv7sTopkRouter(nn.Module):
             and hidden_states.dtype == torch.bfloat16
             and hidden_states.shape[0] > 0
             and self.weight.dtype == self.e_score_correction_bias.dtype == torch.float32
-            and hasattr(load_flash_rwkv2(), "pretrain_cmix_router_bf16")
         ):
             return load_flash_rwkv2().pretrain_cmix_router_bf16(
                 hidden_states.contiguous(),
