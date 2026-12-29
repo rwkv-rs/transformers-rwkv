@@ -1016,8 +1016,11 @@ class Rwkv7sNoRATrainingTest(unittest.TestCase):
             outputs = model(ids, labels=ids, use_cache=False)
             with torch.no_grad():
                 without_rosa = model(ids, rosa_ids=torch.full_like(ids, -1), use_cache=False).logits
+                hidden = quantized.model(ids, use_cache=False).autodeco_hidden_state
+                expected = base.autodeco.float().cuda()(hidden, outputs.logits)
             torch.testing.assert_close(outputs.logits[:, :3], without_rosa[:, :3], atol=0, rtol=0)
             self.assertFalse(torch.equal(outputs.logits[:, 3:], without_rosa[:, 3:]))
+            torch.testing.assert_close((outputs.temp_logits, outputs.top_p_logits), expected, atol=0, rtol=0)
             self.assertTrue(torch.isfinite(outputs.loss))
             outputs.loss.backward()
             for name, parameter in model.named_parameters():
