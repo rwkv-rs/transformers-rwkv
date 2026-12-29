@@ -43,6 +43,7 @@ if is_torch_available():
 
     from temp.rwkv7s_vocab import apply_rwkv7s_vocabulary, build_rwkv7s_tokenizer, validate_rwkv7s_tokenizer
     from transformers import Rwkv7sForCausalLM, Rwkv7sModel
+    from transformers.integrations.flash_rwkv2 import load_flash_rwkv2
     from transformers.models.rwkv7s.modeling_rwkv7s import Rwkv7sCache
 
     all_model_classes = (Rwkv7sModel, Rwkv7sForCausalLM)
@@ -699,7 +700,6 @@ class Rwkv7sBF16ProviderTest(unittest.TestCase):
 
     def test_packing_matches_independent_sequences(self):
         from transformers import DataCollatorWithFlattening
-        from transformers.integrations.flash_rwkv2 import load_flash_rwkv2
 
         torch.manual_seed(120)
         model = randomize_weights_(Rwkv7sForCausalLM(tiny_config()).cuda().bfloat16())
@@ -1198,6 +1198,37 @@ class Rwkv7sAutoDecoTest(unittest.TestCase):
             ids, max_new_tokens=3, prefill_chunk_size=3, do_sample=True, use_autodeco=False, eos_token_id=None
         )
         self.assertEqual(disabled.shape, (2, 10))
+
+    def test_router_matches_inference_and_backpropagates(self):
+        if not hasattr(load_flash_rwkv2(), "pretrain_cmix_router_bf16"):
+            self.skipTest("requires FlashRWKV2 with pretrain_cmix_router_bf16")
+
+        torch.manual_seed(136)
+        config = tiny_config(num_experts=8, num_experts_per_tok=4, routed_scaling_factor=1.7)
+        model = Rwkv7sForCausalLM(config).cuda().bfloat16().eval()
+        mlp = model.model.layers[0].mlp
+        router = mlp.gate.float()
+        randomize_weights_(model)
+        router.e_score_correction_bias.normal_(std=0.05)
+        inputs = []
+        with torch.no_grad(), mlp.experts.register_forward_pre_hook(lambda _, args: inputs.append(args)):
+            model(torch.randint(1, config.vocab_size, (2, 7), device="cuda"))
+
+        flat, expected_indices, expected_weights = inputs[0]
+        flat.requires_grad_()
+        logits, weights, indices = router(flat)
+        torch.testing.assert_close(indices, expected_indices)
+        torch.testing.assert_close(weights, expected_weights, atol=0, rtol=0)
+
+        reference = torch.nn.functional.linear(flat.float(), router.weight)
+        torch.testing.assert_close(logits, reference)
+        scores = reference.sigmoid().gather(1, indices)
+        normalized = scores / scores.sum(dim=-1, keepdim=True) * config.routed_scaling_factor
+        grad = torch.randn_like(weights)
+        torch.testing.assert_close(
+            torch.autograd.grad(weights, (flat, router.weight), grad),
+            torch.autograd.grad(normalized, (flat, router.weight), grad),
+        )
 
     def test_moe_router_bias_and_experts_backends(self):
         torch.manual_seed(135)
