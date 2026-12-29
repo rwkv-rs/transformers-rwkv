@@ -479,6 +479,21 @@ class Rwkv7sTopkRouter(nn.Module):
 
     def forward(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         hidden_states = hidden_states.reshape(-1, self.hidden_dim)
+        if (
+            hidden_states.is_cuda
+            and hidden_states.dtype == torch.bfloat16
+            and hidden_states.shape[0] > 0
+            and self.weight.dtype == self.e_score_correction_bias.dtype == torch.float32
+        ):
+            return load_flash_rwkv2().pretrain_cmix_router_bf16(
+                hidden_states.contiguous(),
+                self.weight.contiguous(),
+                self.e_score_correction_bias.contiguous(),
+                self.top_k,
+                self.routed_scaling_factor,
+                self.norm_topk_prob,
+            )
+
         router_logits = F.linear(hidden_states.float(), self.weight.float())
         scores = router_logits.sigmoid()
         topk_indices = torch.topk(scores + self.e_score_correction_bias.float(), k=self.top_k, dim=-1, sorted=False)[1]
@@ -932,13 +947,12 @@ class Rwkv7sModel(Rwkv7sPreTrainedModel):
                 aux_hidden_states[layer_idx] = (hidden_states + residual).view(batch_size, sequence_length, -1)
 
             if layer_idx == loop_start - 1:
-                prelude_hidden, prelude_residual = hidden_states, residual
+                prelude_hidden = hidden_states + residual
             elif layer_idx == loop_mid - 1:
-                delta = (hidden_states.float() + residual.float()) - (
-                    prelude_hidden.float() + prelude_residual.float()
-                )
-                hidden_states = prelude_hidden + (delta * self.loop_gate.float()).to(prelude_hidden.dtype)
-                residual = prelude_residual
+                delta = (hidden_states + residual).float() - prelude_hidden.float()
+                # The next fused layer norm adds the BF16 gate update to the rounded prelude.
+                hidden_states = (delta * self.loop_gate.float()).to(prelude_hidden.dtype)
+                residual = prelude_hidden
 
         if isinstance(cache, Rwkv7sCache):
             cache.advance(sequence_length, batch_size, hidden_states.device)
@@ -1177,7 +1191,12 @@ class Rwkv7sForCausalLM(Rwkv7sPreTrainedModel, Rwkv7sGenerationMixin):
             return self.lm_head(hidden_states.to(self.model.norm.weight.dtype))
         weight, lora_a, lora_b, scale, use_nora = head_spec
         return load_flash_rwkv2().pretrain_head_linear_bf16(
-            hidden_states.contiguous(), weight, lora_a=lora_a, lora_b=lora_b, lora_scale=scale, use_nora=use_nora
+            hidden_states.to(weight.dtype).contiguous(),
+            weight,
+            lora_a=lora_a,
+            lora_b=lora_b,
+            lora_scale=scale,
+            use_nora=use_nora,
         )
 
     def _autodeco_loss(
@@ -1253,10 +1272,6 @@ class Rwkv7sForCausalLM(Rwkv7sPreTrainedModel, Rwkv7sGenerationMixin):
         if train_autodeco is None:
             train_autodeco = self.config.train_autodeco
         head_spec = flash_rwkv2_linear_spec(self.lm_head)
-        for_training = self.training or torch.is_grad_enabled()
-        use_unfused_projections = head_spec is None or not self.model._supports_fused_projections(
-            training=for_training
-        )
         with torch.no_grad() if train_autodeco else nullcontext():
             outputs: Rwkv7sModelOutputWithPast = self.model(
                 input_ids=input_ids,
@@ -1267,7 +1282,6 @@ class Rwkv7sForCausalLM(Rwkv7sPreTrainedModel, Rwkv7sGenerationMixin):
                 use_cache=use_cache,
                 rosa_ids=rosa_ids,
                 aux_hidden_state_layer_ids=aux_hidden_state_layer_ids,
-                _use_unfused_projections=use_unfused_projections,
                 **kwargs,
             )
             selected = slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep)
@@ -1276,7 +1290,7 @@ class Rwkv7sForCausalLM(Rwkv7sPreTrainedModel, Rwkv7sGenerationMixin):
             )
             if unsqueeze_scalar:
                 selected = selected.unsqueeze(1)
-            logits = self._project_lm_head(selected, head_spec, use_unfused_projections)
+            logits = self._project_lm_head(selected, head_spec, head_spec is None)
 
         autodeco_hidden = slice_logits_to_keep(outputs.autodeco_hidden_state, logits_to_keep)
         if unsqueeze_scalar:

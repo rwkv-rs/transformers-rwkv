@@ -43,6 +43,7 @@ if is_torch_available():
 
     from temp.rwkv7s_vocab import apply_rwkv7s_vocabulary, build_rwkv7s_tokenizer, validate_rwkv7s_tokenizer
     from transformers import Rwkv7sForCausalLM, Rwkv7sModel
+    from transformers.integrations.flash_rwkv2 import load_flash_rwkv2
     from transformers.models.rwkv7s.modeling_rwkv7s import Rwkv7sCache
 
     all_model_classes = (Rwkv7sModel, Rwkv7sForCausalLM)
@@ -412,12 +413,20 @@ class Rwkv7sCrossLoopTest(unittest.TestCase):
         self.assertTrue(torch.any(core_1.grad != 0))
 
     @torch.no_grad()
-    def test_nonzero_gate_matches_eager(self):
+    def test_nonzero_gate_matches_eager_and_training(self):
         model = self.model.eval()
         zero_gate = model(self.ids, use_cache=False).logits
         model.model.loop_gate.copy_(torch.linspace(-0.25, 0.75, model.config.hidden_size, device="cuda"))
-        full = model(self.ids, use_cache=False).logits
+        with torch.enable_grad():
+            training = model.train()(self.ids, use_cache=False, output_hidden_states=True)
+        expected = load_flash_rwkv2().infer_head_linear_all_forward_varlen(
+            training.hidden_states[-1].flatten(0, 1), model.lm_head.weight
+        )
+        torch.testing.assert_close(training.logits.flatten(0, 1), expected, atol=0, rtol=0)
+
+        full = model.eval()(self.ids, use_cache=False).logits
         self.assertFalse(torch.equal(full, zero_gate))
+        torch.testing.assert_close(full, training.logits, atol=0, rtol=0)
 
         cache = Rwkv7sCache(model.config)
         chunks = [model(chunk, cache=cache).logits for chunk in self.ids.split((3, 3, 1), dim=1)]
@@ -726,8 +735,13 @@ class Rwkv7sBF16ProviderTest(unittest.TestCase):
                 mock.patch.object(model.model, "_supports_fused_projections", return_value=fused),
             ):
                 model.train()
-                packed = model(**batch, use_cache=True)
+                packed = model(**batch, use_cache=True, output_hidden_states=True)
                 self.assertIsNone(packed.cache)
+                with torch.no_grad():
+                    expected = load_flash_rwkv2().infer_head_linear_all_forward_varlen(
+                        packed.hidden_states[-1].flatten(0, 1), model.lm_head.weight
+                    )
+                torch.testing.assert_close(packed.logits.flatten(0, 1), expected, atol=0, rtol=0)
                 separate = [model(ids, labels=ids if ids.shape[1] > 1 else None, use_cache=False) for ids in sequences]
                 reference_logits = torch.cat([item.logits for item in separate], dim=1)
                 torch.testing.assert_close(packed.logits, reference_logits, atol=0, rtol=0)
@@ -951,7 +965,8 @@ class Rwkv7sNoRATrainingTest(unittest.TestCase):
         fused = model(ids, labels=ids, use_cache=False)
         with mock.patch.object(base.model, "_supports_fused_projections", return_value=False):
             unfused = model(ids, labels=ids, use_cache=False)
-        torch.testing.assert_close(unfused.logits.float(), fused.logits.float(), atol=0.02, rtol=0.03)
+        self.assertEqual(unfused.logits.dtype, torch.float32)
+        torch.testing.assert_close(unfused.logits, fused.logits, atol=0.02, rtol=0.03)
         for actual, expected in zip(
             torch.autograd.grad(unfused.loss, params), torch.autograd.grad(fused.loss, params), strict=True
         ):
@@ -1152,8 +1167,6 @@ class Rwkv7sAutoDecoTest(unittest.TestCase):
 
     @torch.no_grad()
     def test_autodeco_cuda_graph_generation_matches_eager(self):
-        from transformers.integrations.flash_rwkv2 import load_flash_rwkv2
-
         torch.manual_seed(134)
         model = randomize_weights_(
             Rwkv7sForCausalLM(tiny_config(num_hidden_layers=3)).to(device="cuda", dtype=torch.bfloat16).eval(),
@@ -1201,6 +1214,33 @@ class Rwkv7sAutoDecoTest(unittest.TestCase):
             ids, max_new_tokens=3, prefill_chunk_size=3, do_sample=True, use_autodeco=False, eos_token_id=None
         )
         self.assertEqual(disabled.shape, (2, 10))
+
+    def test_router_matches_inference_and_backpropagates(self):
+        torch.manual_seed(136)
+        config = tiny_config(num_experts=8, num_experts_per_tok=4, routed_scaling_factor=1.7)
+        model = randomize_weights_(Rwkv7sForCausalLM._from_config(config, dtype=torch.bfloat16).cuda().eval())
+        mlp = model.model.layers[0].mlp
+        router = mlp.gate
+        router.e_score_correction_bias.normal_(std=0.05)
+        inputs = []
+        with torch.no_grad(), mlp.experts.register_forward_pre_hook(lambda _, args: inputs.append(args)):
+            model(torch.randint(1, config.vocab_size, (2, 7), device="cuda"))
+
+        flat, expected_indices, expected_weights = inputs[0]
+        flat.requires_grad_()
+        logits, weights, indices = router(flat)
+        torch.testing.assert_close(indices, expected_indices)
+        torch.testing.assert_close(weights, expected_weights, atol=0, rtol=0)
+
+        reference = torch.nn.functional.linear(flat.float(), router.weight)
+        torch.testing.assert_close(logits, reference)
+        scores = reference.sigmoid().gather(1, indices)
+        normalized = scores / scores.sum(dim=-1, keepdim=True) * config.routed_scaling_factor
+        grad = torch.randn_like(weights)
+        torch.testing.assert_close(
+            torch.autograd.grad(weights, (flat, router.weight), grad),
+            torch.autograd.grad(normalized, (flat, router.weight), grad),
+        )
 
     def test_moe_router_bias_and_experts_backends(self):
         torch.manual_seed(135)

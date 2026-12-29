@@ -70,7 +70,7 @@ if stale_egg_info.exists():
 # 1. all dependencies should be listed here with their version requirements if any
 # 2. once modified, run: `make fix-repo` to update src/transformers/dependency_versions_table.py
 _deps = [
-    "FlashRWKV2==0.2.0a11",
+    "FlashRWKV2==0.2.0a12",
     "Pillow>=10.0.1,<=15.0",
     "accelerate>=1.1.0",
     "av",
@@ -161,6 +161,9 @@ _deps = [
 # some of the values are versioned whereas others aren't.
 deps = {b: a for a, b in (re.findall(r"^(([^!=<>~ ]+)(?:[!=<>~ ].*)?$)", x)[0] for x in _deps)}
 
+FLASHRWKV2_REQUIREMENT = (
+    "FlashRWKV2 @ git+https://github.com/rwkv-rs/FlashRWKV2.git@52ec0dd5ab3a279a2dae0de1ea35efa374001395"
+)
 TOKENIZERS_RWKV_REQUIREMENT = (
     "tokenizers @ git+https://github.com/rwkv-rs/tokenizers-rwkv.git@"
     "c5d8dde5ff49c70e4656199d5033a84e03c21b2b#subdirectory=bindings/python"
@@ -174,7 +177,7 @@ def deps_list(*pkgs):
 extras = {}
 
 extras["torch"] = deps_list("torch", "accelerate")
-extras["rwkv"] = deps_list("FlashRWKV2")
+extras["rwkv"] = [FLASHRWKV2_REQUIREMENT]
 extras["vision"] = deps_list("torchvision", "Pillow")
 extras["audio"] = deps_list("torchaudio", "soundfile", "soxr")
 extras["video"] = deps_list("av")

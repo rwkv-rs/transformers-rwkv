@@ -13,7 +13,7 @@ specific language governing permissions and limitations under the License.
 rendered properly in your Markdown viewer.
 
 -->
-*This model was contributed to Hugging Face Transformers on 2026-12-02.*
+*This model was contributed to Hugging Face Transformers on 2026-12-29.*
 
 # RWKV-7S
 
@@ -124,8 +124,9 @@ model = get_peft_model(
 | DoRA, LoRA with bias, multiple active adapters, IA3, VeRA, or LoKr | Unfused | Merge into fused-compatible BF16 weights first |
 | QLoRA with bitsandbytes | Unfused | Use a BF16 model with compatible or merged adapters |
 
-The output head is also a valid target. If any projection needs its own module forward, the entire forward uses the
-unfused projection path. FlashRWKV2 still runs TimeMix token shift, WKV control preparation, WKV recurrence, readout,
+The output head is also a valid adapter target. The model selects its implementation independently of the TimeMix
+projections. A compatible BF16 head produces FP32 logits even when TimeMix uses unfused projections. Custom heads
+run their own `forward`. FlashRWKV2 still runs TimeMix token shift, WKV control preparation, WKV recurrence, readout,
 ChannelMix token shift, and the DeepEmbed/ROSA epilogue. NoRA requires the Joluck/NoRA PEFT fork and `use_nora=True`.
 During eval-mode inference and CUDA Graph generation, FP8 E4M3 TimeMix projections (`r_proj`, `k_proj`, `v_proj`, and
 `o_proj` with per-channel or per-tensor FP32 `weight_scale`) automatically dispatch to FlashRWKV2's fused W8A16
@@ -220,7 +221,8 @@ continued = model(input_ids=torch.tensor([[42]], device=model.device), cache=cac
 
 The default `wkv_mode="fp32io16"` keeps the WKV state in FP32 and uses BF16 activations.
 Set `model.config.wkv_mode = "fp16"` to halve WKV state storage for fused inference.
-FP16 inference rounds the state after each token. Differentiable and unfused forwards use FP32 state.
+FP16 inference rounds the state after each token. The state stays in FP32 when gradients are enabled or TimeMix
+uses unfused projections.
 Create a fresh cache when changing the state precision.
 
 ### CUDA Graph generation
